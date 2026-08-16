@@ -1,0 +1,76 @@
+====================================================================
+ASCON - ARCHITECTURE AND FILE PURPOSE EXPLANATION
+====================================================================
+
+OVERALL ARCHITECTURE
+--------------------------------------------------------------------
+Ascon is a lightweight, offline-first voice assistant designed for seamless cross-platform deployment on both Windows PCs and Raspberry Pi. The architecture is highly modular and relies entirely on local AI models to ensure privacy and offline functionality. 
+
+The architecture is divided into four primary layers:
+
+1. Application & Infrastructure Layer (Root Files)
+   Handles startup, dependency management, configuration, and orchestration. `start_ascon.py` acts as a smart launcher that sets up the environment before handing control to `main.py`, which is the orchestrator that ties all modules together. The `.env` file centralizes configuration.
+
+2. Hardware Abstraction Layer (`hardware/`)
+   Provides a clean interface for physical devices. It abstracts the OS-level specifics of handling microphones and speakers, ensuring the application code remains identical whether running on a Windows PC or a Raspberry Pi.
+
+3. Voice Processing Pipeline (`voice/` & `data/` & `hey ascon/`)
+   Manages the entire audio-to-text and text-to-audio flow:
+   - Wake Word Detection (OpenWakeWord) continuously listens for the trigger phrase.
+   - Speech-to-Text (Whisper) converts the user's recorded audio into a text prompt.
+   - Text-to-Speech (Piper) converts the assistant's text response back into spoken audio using localized `.onnx` voice models.
+
+4. Core Logic & AI Layer (`core/`)
+   The "brain" of the assistant. It operates on a state machine (`state.py`) that manages the flow of interaction (Idle -> Listening -> Thinking -> Speaking). It interfaces with a local LLM via Ollama (`brain.py`), shapes the response using predefined personas (`personality.py`), and maintains conversation context (`memory.py`).
+
+
+PURPOSE OF EVERY SINGLE PROJECT FILE
+--------------------------------------------------------------------
+
+[ROOT DIRECTORY]
+* .env                   - The active configuration file storing environment variables like API URLs, wake word settings, and audio device IDs.
+* .env.example           - A template showing the default configuration and available settings for the `.env` file.
+* .gitignore             - Specifies intentionally untracked files and folders (like virtual environments and cache) that Git should ignore.
+* config.py              - A Python module that reads the `.env` file and exposes these configuration variables to the rest of the application.
+* install_service.sh     - A Linux script used to install Ascon as a background systemd service on a Raspberry Pi so it auto-starts on boot.
+* main.py                - The primary application orchestrator that initializes hardware, core logic, and voice modules, and runs the main loop.
+* README.md              - The primary documentation file providing quick start guides, configuration details, and deployment instructions.
+* RPi_Deployment_Guide.txt - Specific instructions and troubleshooting steps for deploying the assistant on a Raspberry Pi.
+* run.bat                - A Windows batch script serving as a quick double-click launcher to start the application.
+* run.sh                 - A Linux shell script launcher that also handles system-level audio dependencies (like `libportaudio`) on the Pi.
+* start_ascon.py         - The smart cross-platform launcher script that checks dependencies, installs missing Python packages, and invokes `main.py`.
+
+[CORE MODULE - core/]
+* __init__.py            - Python package initialization for the core module.
+* brain.py               - Contains the logic for communicating with the local LLM (Ollama) to process prompts and generate text responses.
+* diagnostics.py         - Handles system self-checks, audio hardware validation, and error logging on startup.
+* memory.py              - Manages the assistant's short-term and long-term conversation history to maintain context during interactions.
+* personality.py         - Defines the system prompts, tone, and persona instructions fed to the LLM to control how the assistant behaves.
+* state.py               - Implements a state machine to manage what the assistant is currently doing (e.g., listening for wake word, recording, inferencing, speaking).
+
+[DATA & MODELS - data/]
+* .gitkeep               - An empty file used to ensure the `data` directory is tracked by version control.
+* models/en_US-danny-low.onnx      - The offline Piper TTS (Text-to-Speech) neural network model file for the assistant's voice.
+* models/en_US-danny-low.onnx.json - The metadata and configuration file required by Piper to utilize the `.onnx` voice model.
+
+[HARDWARE ABSTRACTION - hardware/]
+* __init__.py            - Python package initialization for the hardware module.
+* display.py             - Contains code for interacting with a physical display (such as an I2C OLED screen on a Raspberry Pi).
+* microphone.py          - Manages audio input, configuring sample rates and channels, and reading audio streams from the specified microphone ID.
+* speaker.py             - Manages audio output, configuring the audio stream and sending raw audio data to the specified speaker ID.
+
+[WAKE WORD MODELS - hey ascon/]
+* ass_con.onnx           - An OpenWakeWord ONNX model trained to detect variations of the wake word.
+* ass_con.tflite         - A TensorFlow Lite version of the same model (provides an alternative backend for inference).
+* hey_ascon.onnx         - The primary OpenWakeWord ONNX model trained to detect the phrase "Hey Ascon".
+* hey_ascon.tflite       - The TensorFlow Lite version of the primary "Hey Ascon" wake word model.
+
+[UTILITIES - utils/]
+* .gitkeep               - An empty file to ensure the `utils` directory is tracked. (Likely reserved for future helper functions).
+
+[VOICE PIPELINE - voice/]
+* __init__.py            - Python package initialization for the voice module.
+* recorder.py            - Handles capturing the user's speech after the wake word is detected, typically looking for silence to stop recording.
+* tts.py                 - Text-to-Speech logic; takes the text generated by the LLM and processes it through Piper to create playable audio.
+* wakeword.py            - Continuously analyzes the incoming microphone audio stream using OpenWakeWord to detect the trigger phrase.
+* whisper.py             - Speech-to-Text logic; takes the recorded audio from the user and processes it through the local Whisper model to transcribe it into text.

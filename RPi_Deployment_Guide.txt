@@ -1,0 +1,80 @@
+================================================================================
+         ASCON ON RASPBERRY PI 4 — DEPLOYMENT GUIDE (UPDATED)
+================================================================================
+
+1. WHAT YOU NEED (HARDWARE SHOPPING LIST)
+================================================================================
+
+  Essential Hardware
+  ---------------------------------------------------------------------------
+  Raspberry Pi 4 (4GB)    | You already have this
+  MicroSD Card (32GB+)    | SanDisk Extreme A2 recommended
+  USB-C Power Supply      | Official RPi 5V/3A
+  USB Microphone          | ReSpeaker USB Mic Array or any standard USB mic
+  Speaker                 | 3.5mm aux speaker OR USB speaker
+  Ethernet / Wi-Fi        | Built-in (Required for Groq API calls)
+  ---------------------------------------------------------------------------
+
+
+2. STEP-BY-STEP RASPBERRY PI SETUP
+================================================================================
+
+--- Step 1: Flash Raspberry Pi OS ---
+  Use Raspberry Pi Imager on your PC. Choose: "Raspberry Pi OS Lite (64-bit)"
+  [!] IMPORTANT: Use the Lite edition (no desktop). The desktop wastes RAM.
+
+--- Step 2: Copy Project to Pi ---
+  Copy this entire Ascon folder from your PC to the Raspberry Pi.
+
+--- Step 3: CRITICAL! Set up your Microphone & Speaker ---
+  Because you moved from a PC to a Pi, the microphone and speaker ID numbers in
+  your `.env` file will be wrong. 
+
+  Open a terminal in the folder and run:
+      bash run.sh
+
+  If it doesn't hear you, press Ctrl+C to stop it, and run:
+      python3 -c "import sounddevice; print(sounddevice.query_devices())"
+
+  Find your USB microphone (it usually says `in`) and your Speaker (it usually says `out`).
+  Open your `.env` file and update the numbers:
+      AUDIO_INPUT_DEVICE=1    # Your USB Mic ID
+      AUDIO_OUTPUT_DEVICE=0   # Your Speaker ID
+
+--- Step 4: Test Manually ---
+  Run `bash run.sh` again. 
+  * The launcher will automatically detect the Pi, install system audio libraries 
+    (like libportaudio), install Python packages, and start Ascon.
+  * You should hear Ascon perform its self-check diagnostics (checking internet, 
+    mic, and speaker). When you say "Hey Ascon", it will play a beep sound!
+
+--- Step 5: Install Auto-Start Service ---
+  Once you confirm Ascon works, stop it (Ctrl+C). Then run:
+      sudo bash install_service.sh
+  
+  Now, Ascon will automatically boot up and run invisibly in the background every
+  time you turn on the Raspberry Pi!
+
+  Useful Commands:
+  - View live logs: journalctl -u ascon.service -f
+  - Stop service:   sudo systemctl stop ascon.service
+  - Start service:  sudo systemctl start ascon.service
+
+
+3. PERFORMANCE EXPECTATIONS (RPi 4)
+================================================================================
+
+  Task                                        | Estimated Time on RPi 4
+  ---------------------------------------------------------------------------
+  Startup (load all models)                   | 15-30 seconds
+  Wake word detection                         | Real-time (with immediate beep)
+  Whisper transcription (base.en, 3s audio)   | 3-5 seconds
+  Piper TTS (one sentence)                    | 1-3 seconds
+  Groq API round-trip                         | 1-2 seconds (depends on internet)
+  ---------------------------------------------------------------------------
+  Total response time: roughly 4-10 seconds. This is perfectly acceptable for 
+  a campus assistant.
+
+================================================================================
+                          END OF DEPLOYMENT GUIDE
+================================================================================
