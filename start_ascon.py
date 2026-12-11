@@ -10,8 +10,8 @@ What this launcher does
 3. Re-launches itself INSIDE the venv so all pip installs go there,
    never to the global/system Python.
 4. Checks and installs Python dependencies into the venv.
-5. Validates the .env config (GROQ key, audio devices).
-6. Launches main.py.
+5. Validates the .env config (GROQ_API_KEY, LLM_MODEL, audio devices).
+6. Launches main.py (pass --service for headless systemd execution).
 
 Works on both Windows and Raspberry Pi — zero manual setup required.
 """
@@ -158,7 +158,7 @@ def check_python_version() -> bool:
 #  SYSTEM  PACKAGES  (Linux / RPi only)
 # ═════════════════════════════════════════════════════════════
 
-def check_system_deps() -> bool:
+def check_system_deps(headless: bool = False) -> bool:
     """Check and install system-level dependencies on Linux/RPi."""
     if not IS_LINUX:
         return True
@@ -168,7 +168,6 @@ def check_system_deps() -> bool:
         "portaudio19-dev":   "sounddevice (PortAudio dev headers)",
         "libsndfile1":       "soundfile (audio format support)",
         "espeak-ng":         "piper-tts (phonemizer backend)",
-        "libatlas-base-dev": "numpy (optimised math for ARM)",
         "libopenblas-dev":   "numpy (BLAS library for ARM)",
         "python3-dev":       "compiling C extensions",
         "python3-venv":      "Python virtual environments",
@@ -192,6 +191,10 @@ def check_system_deps() -> bool:
     for pkg, reason in missing:
         print(f"        {pkg}  ->  needed by {reason}")
 
+    if headless:
+        print(f"\n{YELLOW}  [--]{RESET}  Headless mode: skipping interactive apt prompt.")
+        return True
+
     print(f"\n  These require {BOLD}sudo{RESET} to install.")
     choice = input(f"  Install now? (y/n): ").strip().lower()
 
@@ -214,45 +217,35 @@ def check_system_deps() -> bool:
 
 
 # ═════════════════════════════════════════════════════════════
-#  OLLAMA  CHECK  (Linux / RPi only)
+#  GROQ  CONFIGURATION  CHECK
 # ═════════════════════════════════════════════════════════════
 
-def check_ollama() -> bool:
-    """Check if Ollama is installed (Linux/RPi) and install/pull model if needed."""
-    if not IS_LINUX:
-        return True
-    
-    import shutil
-    if shutil.which("ollama") is None:
-        print(f"\n{YELLOW}  [!!]{RESET}  Ollama is not installed.")
-        print(f"  It is required to run the local LLM on Raspberry Pi / Linux.")
-        choice = input(f"  Install Ollama now? (y/n): ").strip().lower()
-        if choice == "y":
-            print(f"\n{CYAN}  >>> Running: curl -fsSL https://ollama.com/install.sh | sh{RESET}\n")
-            subprocess.run("curl -fsSL https://ollama.com/install.sh | sh", shell=True)
-        else:
-            print(f"\n{RED}[EXIT]{RESET} Cannot proceed without Ollama.")
-            return False
-            
-    print(f"{GREEN}  [OK]{RESET}  Ollama is installed")
-    
-    # Ensure model is pulled by parsing config
-    # We parse .env manually because config.py might not be importable yet
-    model = "qwen2.5:1.5b"
+def check_groq_config() -> bool:
+    """Verify GROQ_API_KEY and LLM_MODEL are configured in .env."""
+    key = ""
+    model = ""
     if os.path.exists(".env"):
         with open(".env", "r", encoding="utf-8") as f:
             for line in f:
-                if line.startswith("LLM_MODEL="):
-                    model = line.strip().split("=")[1].strip()
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if stripped.startswith("GROQ_API_KEY="):
+                    key = stripped.split("=", 1)[1].strip().strip('"').strip("'")
+                elif stripped.startswith("LLM_MODEL="):
+                    model = stripped.split("=", 1)[1].strip().strip('"').strip("'")
 
-    print(f"{CYAN}  >>> Checking for Ollama model '{model}'...{RESET}")
-    result = subprocess.run(["ollama", "list"], capture_output=True, text=True)
-    if model not in result.stdout:
-        print(f"\n{YELLOW}  [!!]{RESET}  Model '{model}' not found locally.")
-        print(f"  Pulling model (this may take a while)...")
-        subprocess.run(["ollama", "pull", model])
-        
-    print(f"{GREEN}  [OK]{RESET}  Model '{model}' is ready")
+    placeholders = {"", "your_groq_api_key_here", "gsk_your_key_here"}
+    if key in placeholders:
+        print(f"{YELLOW}  [WARN]{RESET} GROQ_API_KEY is not set in .env (AI replies will fail until added)")
+    else:
+        masked = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else "***"
+        print(f"{GREEN}  [OK]{RESET}  GROQ_API_KEY configured ({masked})")
+
+    if model:
+        print(f"{GREEN}  [OK]{RESET}  LLM_MODEL={model}")
+    else:
+        print(f"{YELLOW}  [--]{RESET}  LLM_MODEL not set in .env (using default from config.py)")
     return True
 
 
@@ -272,13 +265,14 @@ def check_dependency(name: str) -> bool:
 def check_dependencies() -> list[str]:
     """Verify all required Python packages are installed in the venv."""
     packages = {
+        "groq":            "groq",
         "faster_whisper":  "faster-whisper",
-        "piper":          "piper-tts",
-        "sounddevice":    "sounddevice",
-        "soundfile":      "soundfile",
-        "openwakeword":   "openwakeword",
-        "numpy":          "numpy",
-        "dotenv":         "python-dotenv",
+        "piper":           "piper-tts",
+        "sounddevice":     "sounddevice",
+        "soundfile":       "soundfile",
+        "openwakeword":    "openwakeword",
+        "numpy":           "numpy",
+        "dotenv":          "python-dotenv",
     }
 
     missing = []
@@ -337,14 +331,16 @@ def install_packages(missing: list[str]) -> list[str]:
 
 
 def check_model_file() -> bool:
-    """Check if the Piper TTS model file exists."""
-    model_files = [f for f in os.listdir(".") if f.endswith(".onnx")]
+    """Check if the Piper TTS model file exists in data/models/."""
+    models_dir = os.path.join("data", "models")
+    model_files = []
+    if os.path.isdir(models_dir):
+        model_files = [f for f in os.listdir(models_dir) if f.endswith(".onnx")]
     if model_files:
-        print(f"{GREEN}  [OK]{RESET}  TTS model: {model_files[0]}")
+        print(f"{GREEN}  [OK]{RESET}  TTS model: data/models/{model_files[0]}")
         return True
-    else:
-        print(f"{YELLOW}  [--]{RESET}  No .onnx TTS model found locally (will auto-download on first run)")
-        return True  # Not fatal — tts.py downloads automatically
+    print(f"{YELLOW}  [--]{RESET}  No .onnx TTS model in data/models/ (will auto-download on first run)")
+    return True  # Not fatal — tts.py downloads automatically
 
 
 # ═════════════════════════════════════════════════════════════
@@ -387,9 +383,9 @@ def check_audio_devices() -> bool:
         if stripped.startswith("AUDIO_INPUT_DEVICE=") and not stripped.startswith("#"):
             try:
                 dev_id = int(stripped.split("=", 1)[1].strip())
-                if dev_id >= num_devices:
+                if dev_id < 0 or dev_id >= num_devices:
                     print(f"{YELLOW}  [FIX]{RESET}  AUDIO_INPUT_DEVICE={dev_id} does not exist "
-                          f"(only {num_devices} devices found) -- commenting out, using system default")
+                          f"(only {num_devices} devices found) -- commenting out, using auto-detect")
                     new_lines.append(f"# {line.rstrip()}  <- auto-disabled: device not found\n")
                     changed = True
                     continue
@@ -410,9 +406,9 @@ def check_audio_devices() -> bool:
         elif stripped.startswith("AUDIO_OUTPUT_DEVICE=") and not stripped.startswith("#"):
             try:
                 dev_id = int(stripped.split("=", 1)[1].strip())
-                if dev_id >= num_devices:
+                if dev_id < 0 or dev_id >= num_devices:
                     print(f"{YELLOW}  [FIX]{RESET}  AUDIO_OUTPUT_DEVICE={dev_id} does not exist "
-                          f"(only {num_devices} devices found) -- commenting out, using system default")
+                          f"(only {num_devices} devices found) -- commenting out, using auto-detect")
                     new_lines.append(f"# {line.rstrip()}  <- auto-disabled: device not found\n")
                     changed = True
                     continue
@@ -438,13 +434,29 @@ def check_audio_devices() -> bool:
         print(f"         Run this to list all devices and pick correct IDs:")
         print(f"           python -c \"import sounddevice; print(sounddevice.query_devices())\"")
     else:
-        # Check if devices are commented out (using defaults)
+        # Check if devices are commented out (using auto-detection)
         has_input_set  = any(l.strip().startswith("AUDIO_INPUT_DEVICE=")  for l in lines)
         has_output_set = any(l.strip().startswith("AUDIO_OUTPUT_DEVICE=") for l in lines)
-        if not has_input_set:
-            print(f"{GREEN}  [OK]{RESET}  Audio input:  system default")
-        if not has_output_set:
-            print(f"{GREEN}  [OK]{RESET}  Audio output: system default")
+        try:
+            from hardware.microphone import get_active_input_device
+            from hardware.speaker import get_active_output_device
+            if not has_input_set:
+                mic_info = get_active_input_device(None)
+                label = f"[{mic_info['index']}] {mic_info['name']!r}" if mic_info and mic_info.get("index") is not None else (
+                    f"{mic_info['name']!r} (system default)" if mic_info else "none detected"
+                )
+                print(f"{GREEN}  [OK]{RESET}  Audio input (auto):  {label}")
+            if not has_output_set:
+                spk_info = get_active_output_device(None)
+                label = f"[{spk_info['index']}] {spk_info['name']!r}" if spk_info and spk_info.get("index") is not None else (
+                    f"{spk_info['name']!r} (system default)" if spk_info else "none detected"
+                )
+                print(f"{GREEN}  [OK]{RESET}  Audio output (auto): {label}")
+        except Exception:
+            if not has_input_set:
+                print(f"{GREEN}  [OK]{RESET}  Audio input:  system default")
+            if not has_output_set:
+                print(f"{GREEN}  [OK]{RESET}  Audio output: system default")
 
     return True
 
@@ -454,13 +466,14 @@ def check_audio_devices() -> bool:
 # ═════════════════════════════════════════════════════════════
 
 def check_internet() -> None:
-    """Check if internet is available. If not, set ASCON_OFFLINE=1."""
-    import urllib.request
+    """Check if Groq API / internet is reachable. If not, set ASCON_OFFLINE=1."""
+    import socket
     try:
-        urllib.request.urlopen("http://8.8.8.8", timeout=2)
-        print(f"{GREEN}  [OK]{RESET}  Internet connection active")
+        with socket.create_connection(("api.groq.com", 443), timeout=3):
+            pass
+        print(f"{GREEN}  [OK]{RESET}  Internet & Groq API reachable")
     except Exception:
-        print(f"{YELLOW}  [WARN]{RESET} No internet connection. Running in offline mode.")
+        print(f"{YELLOW}  [WARN]{RESET} Cannot reach api.groq.com. Groq LLM replies require internet.")
         os.environ["ASCON_OFFLINE"] = "1"
 
 
@@ -491,7 +504,15 @@ def launch_ascon() -> None:
 #  MAIN  ENTRY  POINT
 # ═════════════════════════════════════════════════════════════
 
+def _pause_exit(headless: bool) -> None:
+    """Wait for Enter only in interactive terminal sessions."""
+    if not headless:
+        input("\nPress Enter to exit...")
+
+
 def main() -> None:
+    headless = ("--service" in sys.argv) or ("--headless" in sys.argv) or (not sys.stdin.isatty())
+
     # Enable ANSI colors on Windows
     if IS_WINDOWS:
         os.system("")
@@ -506,7 +527,7 @@ def main() -> None:
     print(f"{BOLD}  Virtual Environment{RESET}")
     print("-" * 50)
     if not ensure_venv():
-        input("\nPress Enter to exit...")
+        _pause_exit(headless)
         return
     # If ensure_venv() returned True we are inside the venv
     venv_label = os.path.relpath(VENV_DIR)
@@ -521,18 +542,15 @@ def main() -> None:
 
     # ── 3. Python version ─────────────────────────────────────
     if not check_python_version():
-        input("\nPress Enter to exit...")
+        _pause_exit(headless)
         return
     print()
 
     # ── 4. System dependencies (Linux/RPi only) ───────────────
     if IS_LINUX:
-        print(f"{BOLD}  System Packages & Ollama{RESET}")
+        print(f"{BOLD}  System Packages{RESET}")
         print("-" * 50)
-        check_system_deps()
-        if not check_ollama():
-            input("\nPress Enter to exit...")
-            return
+        check_system_deps(headless=headless)
         print()
 
     # ── 5. Python packages (venv) ─────────────────────────────
@@ -543,17 +561,21 @@ def main() -> None:
     if missing:
         print(f"\n{YELLOW}  [WARN]{RESET} Missing {len(missing)} package(s): {', '.join(missing)}")
         print(f"\n  Packages will be installed into {BOLD}./venv/{RESET} (not global).\n")
-        choice = input(f"  Install now? (y/n): ").strip().lower()
+        if headless:
+            choice = "y"
+            print(f"  Headless mode: installing missing packages automatically...")
+        else:
+            choice = input(f"  Install now? (y/n): ").strip().lower()
 
         if choice == "y":
             failed = install_packages(missing)
             if failed:
                 print(f"{RED}  [!!]{RESET}  Some packages failed. Fix errors above.")
-                input("\nPress Enter to exit...")
+                _pause_exit(headless)
                 return
         else:
             print(f"\n{RED}[EXIT]{RESET} Cannot start without dependencies.")
-            input("\nPress Enter to exit...")
+            _pause_exit(headless)
             return
 
     print()
@@ -561,6 +583,7 @@ def main() -> None:
     # ── 6. Configuration ──────────────────────────────────────
     print(f"{BOLD}  Configuration{RESET}")
     print("-" * 50)
+    check_groq_config()
     check_model_file()
     print()
 
@@ -580,9 +603,10 @@ def main() -> None:
     print(f"{GREEN}{BOLD}  ✓ All checks passed!{RESET}")
     launch_ascon()
 
-    # Keep window open on Windows after exit
-    print()
-    input("Press Enter to exit...")
+    # Keep window open on interactive terminal after exit
+    if not headless:
+        print()
+        input("Press Enter to exit...")
 
 
 if __name__ == "__main__":

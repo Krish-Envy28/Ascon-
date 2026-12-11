@@ -12,7 +12,7 @@ This module contains **zero** business logic.  It only:
 Pipeline per cycle
 ------------------
     IDLE ──(wake word)──► LISTENING ──(silence)──►
-    [Groq processing] ──► SPEAKING ──(done)──► IDLE
+    [Command check / Groq LLM] ──► SPEAKING ──(done)──► IDLE
 
 Usage:
     python main.py
@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import os
 import signal
 import sys
 import time
@@ -30,6 +31,7 @@ from config import cfg
 
 from core.state import State, state_mgr
 from core.brain import Brain
+from core.commands import VoiceCommandHandler, execute_system_power
 from core.memory import memory
 from core.diagnostics import run_boot_diagnostics
 
@@ -89,14 +91,17 @@ class Ascon:
         stt: SpeechRecognizer,
         tts: SpeechSynthesizer,
         wakeword: WakeWordDetector,
+        commands: VoiceCommandHandler | None = None,
     ) -> None:
         self._brain = brain
         self._recorder = recorder
         self._stt = stt
         self._tts = tts
         self._wakeword = wakeword
+        self._commands = commands or VoiceCommandHandler(brain=brain)
         self._running = False
         self._shutdown_called = False
+        self._pending_power_action: str | None = None
 
     # ── Initialisation ───────────────────────────────────────
 
@@ -162,14 +167,15 @@ class Ascon:
 
             # Transition to IDLE
             state_mgr.transition(State.IDLE)
-            logger.info("Ascon is ready.  Say 'Ascon' to begin.")
-            
-            # Announce startup is complete
-            import os
-            if os.environ.get("ASCON_OFFLINE") == "1":
-                self._tts.speak("System is running in offline mode.")
+            logger.info("Ascon is ready.  Say 'Hey Ascon' to begin.")
+
+            # Announce startup status
+            if not (cfg.GROQ_API_KEY or "").strip():
+                self._tts.speak("Groq API key is not configured.")
+            elif os.environ.get("ASCON_OFFLINE") == "1":
+                self._tts.speak("Warning. No internet connection detected.")
             else:
-                self._tts.speak("System is connected to internet.")
+                self._tts.speak("System is online and ready.")
 
         except Exception as exc:
             logger.exception("Startup failed: %s", exc)
@@ -180,7 +186,7 @@ class Ascon:
             state_mgr.transition(State.ERROR)
             raise SystemExit(1) from exc
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, announce: bool = True) -> None:
         """
         Gracefully stop all subsystems and release resources.
         """
@@ -190,18 +196,19 @@ class Ascon:
 
         logger.info("Shutting down...")
         self._running = False
-        
-        # Announce shutdown (if TTS is still loaded)
-        try:
-            self._tts.speak("Shutting down.")
-        except Exception:
-            pass
+
+        # Announce shutdown only when not already spoken by a voice command
+        if announce:
+            try:
+                self._tts.speak("Shutting down.")
+            except Exception:
+                pass
 
         # Stop active playback
         self._tts.stop()
 
-        # Stop wake-word listener
-        self._wakeword.stop()
+        # Stop wake-word listener and unload model
+        self._wakeword.stop(unload_model=True)
 
         # Unload models
         self._stt.unload_model()
@@ -235,9 +242,15 @@ class Ascon:
                 if not state_mgr.is_idle:
                     state_mgr.transition(State.IDLE)
 
+                if not self._wakeword.is_running:
+                    self._wakeword.start()
+
                 detected = self._wakeword.wait_for_wake_word()
                 if not detected or not self._running:
                     continue
+
+                # Release the mic stream before opening Recorder (critical on RPi ALSA)
+                self._wakeword.stop()
 
                 # ── LISTENING: record user speech ────────────
                 state_mgr.transition(State.LISTENING)
@@ -267,9 +280,30 @@ class Ascon:
                 else:
                     logger.info("User said: %r", text)
 
+                # ── Check local voice commands (shutdown/reboot/etc.) ──
+                cmd_result = self._commands.handle(text)
+                if cmd_result.handled:
+                    if cmd_result.reply:
+                        if cfg.DEV_MODE:
+                            print(f"[CMD] {cmd_result.reply}")
+                        state_mgr.transition(State.SPEAKING)
+                        self._tts.speak(cmd_result.reply)
+
+                    if cmd_result.action == "exit_assistant":
+                        self._running = False
+                        break
+
+                    if cmd_result.action in ("poweroff", "reboot"):
+                        self._pending_power_action = cmd_result.action
+                        self._running = False
+                        break
+
+                    state_mgr.transition(State.IDLE)
+                    continue
+
                 # ── Brain: get response (internal) ───────────
                 if cfg.DEV_MODE:
-                    print(f"[LLM] Prompt sent to {self._brain.model}")
+                    print(f"[LLM] Prompt sent to Groq ({self._brain.model})")
 
                 reply = self._brain.ask(text)
                 
@@ -349,7 +383,11 @@ def main() -> None:
     except SystemExit:
         pass
     finally:
-        ascon.shutdown()
+        power_action = ascon._pending_power_action
+        ascon.shutdown(announce=(power_action is None))
+        if power_action in ("poweroff", "reboot"):
+            if not execute_system_power(power_action):
+                logger.error("Failed to execute OS %s command.", power_action)
 
 
 if __name__ == "__main__":

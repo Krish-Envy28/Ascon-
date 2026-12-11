@@ -7,7 +7,8 @@ on both Windows and Raspberry Pi.
 
 Usage:
     from config import cfg
-    client = OpenAI(base_url=cfg.OLLAMA_BASE_URL, api_key="ollama")
+    from groq import Groq
+    client = Groq(api_key=cfg.GROQ_API_KEY)
 """
 
 import os
@@ -55,10 +56,10 @@ def _validate_audio_device(
         devices = sd.query_devices()
         num_devices = len(devices)
 
-        if device_id >= num_devices:
+        if device_id < 0 or device_id >= num_devices:
             logging.warning(
                 "[Config] AUDIO_%s_DEVICE=%d does not exist on this machine "
-                "(%d devices found) -- falling back to system default.",
+                "(%d devices found) -- falling back to auto/default.",
                 kind.upper(), device_id, num_devices,
             )
             return None
@@ -87,14 +88,16 @@ def _validate_audio_device(
 
 
 # ═════════════════════════════════════════════════════════════
-#  OLLAMA  /  LLM
+#  GROQ  /  LLM
 # ═════════════════════════════════════════════════════════════
-OLLAMA_BASE_URL: str = _env("OLLAMA_BASE_URL", "http://localhost:11434")
-LLM_MODEL: str = _env("LLM_MODEL", "qwen2.5:1.5b")
+GROQ_API_KEY: str = _env("GROQ_API_KEY", "")
+GROQ_TIMEOUT: float = _env("GROQ_TIMEOUT", 30.0, float)
+LLM_MODEL: str = _env("LLM_MODEL", "openai/gpt-oss-20b")
 LLM_TEMPERATURE: float = _env("LLM_TEMPERATURE", 0.7, float)
-LLM_MAX_TOKENS: int = _env("LLM_MAX_TOKENS", 512, int)
+LLM_MAX_TOKENS: int = _env("LLM_MAX_TOKENS", 1024, int)
 LLM_TOP_P: float = _env("LLM_TOP_P", 1.0, float)
 LLM_STREAM: bool = _env("LLM_STREAM", True, bool)
+LLM_REASONING_EFFORT: str = _env("LLM_REASONING_EFFORT", "low")
 
 
 # ═════════════════════════════════════════════════════════════
@@ -155,6 +158,12 @@ LOG_DIR: Path = Path(_env("LOG_DIR", str(DATA_DIR / "logs")))
 CACHE_DIR: Path = Path(_env("CACHE_DIR", str(DATA_DIR / "cache")))
 
 # ═════════════════════════════════════════════════════════════
+#  MEMORY
+# ═════════════════════════════════════════════════════════════
+MEMORY_ENABLED: bool = _env("MEMORY_ENABLED", True, bool)
+MEMORY_FILE: Path = Path(_env("MEMORY_FILE", str(DATA_DIR / "memory.json")))
+
+# ═════════════════════════════════════════════════════════════
 #  LOGGING
 # ═════════════════════════════════════════════════════════════
 DEV_MODE: bool = _env("DEV_MODE", True, bool)
@@ -164,6 +173,14 @@ LOG_FORMAT: str = _env(
     "LOG_FORMAT",
     "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
+
+# ═════════════════════════════════════════════════════════════
+#  VOICE  COMMANDS  &  POWER  CONTROL
+# ═════════════════════════════════════════════════════════════
+VOICE_POWER_COMMANDS_ENABLED: bool = _env("VOICE_POWER_COMMANDS_ENABLED", True, bool)
+VOICE_POWER_ALLOW_WINDOWS: bool = _env("VOICE_POWER_ALLOW_WINDOWS", False, bool)
+VOICE_POWER_REQUIRE_CONFIRMATION: bool = _env("VOICE_POWER_REQUIRE_CONFIRMATION", False, bool)
+
 
 # ═════════════════════════════════════════════════════════════
 #  RASPBERRY PI  HARDWARE  (future)

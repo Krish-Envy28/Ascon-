@@ -10,11 +10,12 @@ when a professional audio system initialises.
 
 Checks performed (in order)
 ----------------------------
-1. Audio output  — can we play a sound? (must pass, it's how we report)
-2. Microphone    — is a mic detected with channels?
-3. Internet      — can we reach api.groq.com?
-4. Groq API key  — is the key present and non-empty?
-5. Disk space    — enough free space for model downloads?
+1. Platform      — Raspberry Pi or Windows dev mode
+2. Speaker       — is an output device detected?
+3. Microphone    — is a mic detected with channels?
+4. Groq Key      — is GROQ_API_KEY configured?
+5. Internet      — can we reach api.groq.com:443?
+6. Disk space    — enough free space for model downloads?
 
 Each check speaks its own status so the user hears progress
 even when no screen is connected (headless Raspberry Pi).
@@ -35,6 +36,8 @@ import socket
 import time
 from typing import Optional, TYPE_CHECKING
 
+from config import cfg
+
 if TYPE_CHECKING:
     from voice.tts import SpeechSynthesizer
 
@@ -50,22 +53,13 @@ logger = logging.getLogger(__name__)
 def _check_microphone() -> tuple[bool, str]:
     """Detect if at least one input device with channels exists."""
     try:
-        import sounddevice as sd
-        devices = sd.query_devices()
-        input_devs = [d for d in devices if d["max_input_channels"] > 0]
-
-        if not input_devs:
+        from hardware import microphone
+        info = microphone.get_active_input_device(cfg.AUDIO_INPUT_DEVICE)
+        if not info:
             return False, "No microphone detected. Please connect a microphone."
 
-        # Find the active input device
-        try:
-            active = sd.query_devices(kind="input")
-            name = active.get("name", "unknown")
-            # Shorten long Windows device names for speech
-            name = name.split("(")[0].strip()
-            return True, f"Microphone ready. Using {name}."
-        except Exception:
-            return True, f"Microphone ready. {len(input_devs)} input device found."
+        name = str(info.get("name", "unknown")).split("(")[0].strip()
+        return True, f"Microphone ready. Using {name}."
 
     except Exception as exc:
         logger.warning("Microphone check failed: %s", exc)
@@ -75,41 +69,45 @@ def _check_microphone() -> tuple[bool, str]:
 def _check_speaker() -> tuple[bool, str]:
     """Detect if at least one output device with channels exists."""
     try:
-        import sounddevice as sd
-        devices = sd.query_devices()
-        output_devs = [d for d in devices if d["max_output_channels"] > 0]
-
-        if not output_devs:
+        from hardware import speaker
+        info = speaker.get_active_output_device(cfg.AUDIO_OUTPUT_DEVICE)
+        if not info:
             return False, "No speaker detected."
 
-        try:
-            active = sd.query_devices(kind="output")
-            name = active.get("name", "unknown")
-            name = name.split("(")[0].strip()
-            return True, f"Speaker ready. Using {name}."
-        except Exception:
-            return True, f"Speaker ready. {len(output_devs)} output device found."
+        name = str(info.get("name", "unknown")).split("(")[0].strip()
+        return True, f"Speaker ready. Using {name}."
 
     except Exception as exc:
         logger.warning("Speaker check failed: %s", exc)
         return False, "Speaker check failed."
 
 
-def _check_internet(host: str = "8.8.8.8", port: int = 53, timeout: float = 3.0) -> tuple[bool, str]:
-    """Check internet connectivity by attempting a TCP connection."""
+def _check_internet(host: str = "api.groq.com", port: int = 443, timeout: float = 3.0) -> tuple[bool, str]:
+    """Check internet & Groq API reachability by attempting a TCP connection."""
     try:
-        socket.setdefaulttimeout(timeout)
-        with socket.create_connection((host, port)):
+        with socket.create_connection((host, port), timeout=timeout):
             pass
-        return True, "Internet connection confirmed."
+        return True, "Internet connection confirmed. Groq server reachable."
     except OSError:
         return False, (
-            "No internet connection. I can hear you, but I cannot think "
-            "without reaching the A.I. server. Please check your network."
+            "No internet connection. I can hear you, but I cannot reach "
+            "the Groq server. Please check your network."
         )
     except Exception as exc:
         logger.warning("Internet check error: %s", exc)
         return False, "Internet check failed. Network may be unavailable."
+
+
+def _check_groq_key() -> tuple[bool, str]:
+    """Verify that GROQ_API_KEY is configured and non-placeholder."""
+    from config import cfg
+
+    key = (cfg.GROQ_API_KEY or "").strip()
+    if not key or key in ("your_groq_api_key_here", "gsk_your_key_here"):
+        return False, (
+            "Groq API key is missing. Please add your key to the dot env file."
+        )
+    return True, "Groq API key configured."
 
 
 def _check_disk_space(min_gb: float = 0.5) -> tuple[bool, str]:
@@ -188,10 +186,11 @@ def run_boot_diagnostics(tts: "SpeechSynthesizer") -> bool:
     # ── Define checks ────────────────────────────────────────
     # Format: (name, function, is_critical, speak_on_pass)
     checks = [
-        ("Platform",   _check_platform,  False, True),
-        ("Speaker",    _check_speaker,   True,  True),
-        ("Microphone", _check_microphone, True, True),
-        ("Internet",   _check_internet,  False, True),
+        ("Platform",   _check_platform,   False, True),
+        ("Speaker",    _check_speaker,    True,  True),
+        ("Microphone", _check_microphone, True,  True),
+        ("Groq Key",   _check_groq_key,   False, False),
+        ("Internet",   _check_internet,   False, True),
         ("Disk Space", _check_disk_space, False, False),  # Only speak if failing
     ]
 

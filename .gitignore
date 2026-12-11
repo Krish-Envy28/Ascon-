@@ -16,9 +16,12 @@ __pycache__/
 logs/
 *.log
 
-# Models & Large Files (if they are downloaded automatically)
-*.onnx
-*.onnx.json
+# TTS Voice Models (downloaded automatically, large files)
+data/models/*.onnx
+data/models/*.onnx.json
+
+# Runtime data (auto-created, user-specific)
+data/memory.json
 
 # OS generated files
 .DS_Store

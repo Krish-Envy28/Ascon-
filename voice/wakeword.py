@@ -50,7 +50,9 @@ Thread Model:
 from __future__ import annotations
 
 import logging
+import os
 import threading
+from pathlib import Path
 from typing import Callable, Optional
 
 import numpy as np
@@ -132,8 +134,11 @@ class WakeWordDetector:
                 "Run: pip install openwakeword"
             )
 
-        # Load the model
-        self._oww_model = self._load_model()
+        # Load the model once and reuse across pause/resume cycles
+        if self._oww_model is None:
+            self._oww_model = self._load_model()
+        elif hasattr(self._oww_model, "reset"):
+            self._oww_model.reset()
 
         self._running = True
         self._detected_event.clear()
@@ -146,19 +151,19 @@ class WakeWordDetector:
         self._thread.start()
         logger.info("Wake-word listener started.")
 
-    def stop(self) -> None:
-        """Stop the background listener and release resources."""
-        if not self._running:
-            return
+    def stop(self, *, unload_model: bool = False) -> None:
+        """Stop the background listener and release the microphone stream."""
+        if self._running:
+            self._running = False
+            self._detected_event.set()  # unblock any waiters
 
-        self._running = False
-        self._detected_event.set()  # unblock any waiters
+            if self._thread and self._thread.is_alive():
+                self._thread.join(timeout=3.0)
 
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=3.0)
+            logger.info("Wake-word listener stopped.")
 
-        self._oww_model = None
-        logger.info("Wake-word listener stopped.")
+        if unload_model:
+            self._oww_model = None
 
     def wait_for_wake_word(self, timeout: Optional[float] = None) -> bool:
         """
@@ -226,40 +231,51 @@ class WakeWordDetector:
         """
         try:
             # Parse comma-separated strings into lists
-            custom_paths = [p.strip() for p in self._model_path.split(',')] if self._model_path else []
+            raw_paths = [p.strip() for p in self._model_path.split(',')] if self._model_path else []
+            custom_paths = []
+            for p in raw_paths:
+                if not p:
+                    continue
+                if os.path.exists(p):
+                    custom_paths.append(p)
+                else:
+                    resolved = Path(cfg.BASE_DIR) / p
+                    custom_paths.append(str(resolved) if resolved.exists() else p)
+
             built_in_words = [w.strip() for w in self._wake_word.split(',')] if self._wake_word else []
 
             if custom_paths:
                 logger.info("Loading custom wake-word models: %s", custom_paths)
-                model = OWWModel(
-                    wakeword_models=custom_paths,
-                    inference_framework=cfg.WAKEWORD_INFERENCE_FRAMEWORK,
-                )
+                model_args = custom_paths
             else:
                 logger.info("Loading built-in wake-word models: %s", built_in_words)
-                try:
-                    model = OWWModel(
-                        wakeword_models=built_in_words,
-                        inference_framework=cfg.WAKEWORD_INFERENCE_FRAMEWORK,
-                    )
-                except Exception:
-                    # Model file not found — download pre-trained models
-                    logger.info("Model not found locally. Downloading pre-trained models...")
-                    print("\n  [DOWNLOAD] Downloading wake-word models (one-time)...")
-                    try:
-                        from openwakeword.utils import download_models
-                        download_models()
-                        logger.info("Models downloaded successfully.")
-                        print("  [OK] Models downloaded!\n")
-                    except Exception as dl_exc:
-                        logger.exception("Auto-download failed: %s", dl_exc)
-                        raise
+                model_args = built_in_words
 
-                    # Retry loading after download
-                    model = OWWModel(
-                        wakeword_models=built_in_words,
+            def _instantiate_oww():
+                try:
+                    return OWWModel(
+                        wakeword_models=model_args,
                         inference_framework=cfg.WAKEWORD_INFERENCE_FRAMEWORK,
                     )
+                except TypeError:
+                    return OWWModel(model_args)
+
+            try:
+                model = _instantiate_oww()
+            except Exception as e:
+                # Model file or internal components (melspectrogram.onnx) not found
+                logger.info("Failed to load OWWModel: %s. Attempting to download missing models...", e)
+                print("\n  [DOWNLOAD] Downloading missing wake-word models (one-time)...")
+                try:
+                    from openwakeword.utils import download_models
+                    download_models()
+                    logger.info("Models downloaded successfully.")
+                    print("  [OK] Models downloaded!\n")
+
+                    model = _instantiate_oww()
+                except Exception as dl_exc:
+                    logger.exception("Auto-download failed: %s", dl_exc)
+                    raise
             return model
 
         except Exception as exc:

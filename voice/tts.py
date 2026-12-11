@@ -173,11 +173,37 @@ class SpeechSynthesizer:
             print(f"           Loading voice model...", end="", flush=True)
             t0 = time.perf_counter()
 
+            # Fix espeak-ng unicode path bug on Windows
+            # The native espeak library fails if the path contains unicode
+            # characters (e.g. OneDrive paths), falling back to a hardcoded
+            # build path. We must provide an ASCII-safe 8.3 short path.
+            espeak_data_arg = None
+            import platform
+            if platform.system() == "Windows":
+                import importlib.util
+                import ctypes
+                from ctypes import wintypes
+                piper_spec = importlib.util.find_spec("piper")
+                if piper_spec and piper_spec.origin:
+                    piper_pkg_dir = os.path.dirname(piper_spec.origin)
+                    espeak_data = os.path.join(piper_pkg_dir, "espeak-ng-data")
+                    if os.path.isdir(espeak_data):
+                        # Convert to Windows short path (8.3 format)
+                        _GetShortPathNameW = ctypes.windll.kernel32.GetShortPathNameW
+                        _GetShortPathNameW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+                        _GetShortPathNameW.restype = wintypes.DWORD
+                        buf_size = _GetShortPathNameW(espeak_data, None, 0)
+                        buf = ctypes.create_unicode_buffer(buf_size)
+                        _GetShortPathNameW(espeak_data, buf, buf_size)
+                        espeak_data_arg = buf.value
+
             onnx_path = os.path.join(cfg.DATA_DIR, "models", f"{self._voice_model}.onnx")
-            self._piper = PiperVoice.load(
-                onnx_path,
-                use_cuda=False,  # CPU-only for Pi compatibility
-            )
+            
+            kwargs = {"use_cuda": False} # CPU-only for Pi compatibility
+            if espeak_data_arg:
+                kwargs["espeak_data_dir"] = espeak_data_arg
+                
+            self._piper = PiperVoice.load(onnx_path, **kwargs)
 
             # Read the native sample rate from the loaded model
             if hasattr(self._piper, "config") and self._piper.config:
